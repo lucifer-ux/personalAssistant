@@ -3,6 +3,20 @@
 	"main": "src/index.ts",
 	"compatibility_date": "2026-09-10",
 	"observability": {
-		"enabled": true,
+		"enabled": true
 	},
+	"durable_objects": {
+		"bindings": [
+			{
+				"name": "EMAIL_APPROVAL_DO",
+				"class_name": "EmailApprovalDurableObject"
+			}
+		]
+	},
+	"migrations": [
+		{
+			"tag": "email-approval-v1",
+			"new_sqlite_classes": ["EmailApprovalDurableObject"]
+		}
+	]
 }

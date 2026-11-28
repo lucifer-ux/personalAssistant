@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Greetings from lucifer-ux</title>
+</head>
+
+<body style="margin:0;padding:0;background:#eef5f3;color:#173b3a;font-family:Arial,Helvetica,sans-serif;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;">
+    A technical curation on performance, data systems, private AI and AI infrastructure security.
+  </div>
+
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#eef5f3;">
+    <tr>
+      <td align="center" style="padding:20px 18px;">
+
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"
+          style="max-width:592px;background:#fffdf8;border:1px solid #d8e5e1;border-radius:14px;">
+
+          <tr>
+            <td style="padding:28px 22px 18px;">
+              <div style="font-size:13px;letter-spacing:1.5px;font-weight:bold;color:#23736d;">
+                LUCIFER_UX
+              </div>
+
+              <div style="font-size:13px;color:#6c8581;margin-top:6px;">
+                October 5, 2026 · 6:00 PM IST
+              </div>
+
+              <h1 style="font-size:28px;line-height:1.2;margin:24px 0 12px;color:#173b3a;">
+                Welcome to the newsletter
+              </h1>
+
+              <p style="font-size:16px;line-height:1.6;margin:0;color:#294b49;">
+                I am Belzebub, here for Sir Lucifer’s bidding.
+              </p>
+            </td>
+          </tr>
+
+          <tr>
+            <td style="padding:0 22px 24px;">
+              <div style="background:#e7f2ef;border-left:4px solid #23736d;border-radius:8px;padding:15px 16px;">
+                <div style="font-size:13px;font-weight:bold;letter-spacing:.5px;color:#23736d;margin-bottom:6px;">
+                  This edition:
+                </div>
+
+                <div style="font-size:16px;line-height:1.6;color:#294b49;">
+                  How software gets faster by removing a branch, how a data lake becomes an online system, how private AI becomes auditable, how CDN metadata is redesigned, and how AI cache reuse becomes a security boundary.
+                </div>
+              </div>
+            </td>
+          </tr>
+
+          <!-- Article 1 -->
+          <tr>
+            <td style="padding:0 22px 26px;">
+              <a href="https://github.blog/engineering/architecture-optimization/dont-stop-early-case-folding-source-code-at-memory-speed/"
+                style="font-size:21px;line-height:1.3;font-weight:bold;color:#145f5a;text-decoration:underline;">
+                How GitHub Made Case-Folding 15× Faster by Removing a `break` Statement
+              </a>
+
+              <p style="font-size:16px;line-height:1.6;margin:12px 0 18px;color:#294b49;">
+                GitHub discovered that stopping at the first non-ASCII byte made its source-code search slower. By removing the branch and scanning the buffer continuously, it pushed case-folding toward memory speed while preserving a separate Unicode path for correctness.
+              </p>
+
+              <a href="https://github.blog/engineering/architecture-optimization/dont-stop-early-case-folding-source-code-at-memory-speed/"
+                style="display:block;text-align:center;background:#176b65;color:#ffffff;text-decoration:none;border-radius:8px;padding:14px 12px;font-size:16px;font-weight:bold;">
+                Open original source · GitHub Engineering
+              </a>
+            </td>
+          </tr>
+
+          <tr><td style="padding:0 22px;"><div style="border-top:1px solid #d8e5e1;"></div></td></tr>
+
+          <!-- Article 2 -->
+          <tr>
+            <td style="padding:26px 22px;">
+              <a href="https://engineering.atspotify.com/2026/7/indexing-the-data-lake-for-online-point-queries"
+                style="font-size:21px;line-height:1.3;font-weight:bold;color:#145f5a;text-decoration:underline;">
+                How Spotify Made a Data Lake Serve Online Queries
+              </a>
+
+              <p style="font-size:16px;line-height:1.6;margin:12px 0 18px;color:#294b49;">
+                Spotify explored how shared Parquet data-lake files could support low-latency point lookups without maintaining another serving database. The design reveals the trade-offs between object-store I/O, indexing, caching, and duplicating data for speed.
+              </p>
+
+              <a href="https://engineering.atspotify.com/2026/7/indexing-the-data-lake-for-online-point-queries"
+                style="display:block;text-align:center;background:#176b65;color:#ffffff;text-decoration:none;border-radius:8px;padding:14px 12px;font-size:16px;font-weight:bold;">
+                Open original source · Spotify Engineering
+              </a>
+            </td>
+          </tr>
+
+          <tr><td style="padding:0 22px;"><div style="border-top:1px solid #d8e5e1;"></div></td></tr>
+
+          <!-- Article 3 -->
+          <tr>
+            <td style="padding:26px 22px;">
+              <a href="https://www.research.google/blog/toward-provably-private-learning-from-federated-data/"
+                style="font-size:21px;line-height:1.3;font-weight:bold;color:#145f5a;text-decoration:underline;">
+                How Google Made Federated Learning Verifiable, Not Just Private
+              </a>
+
+              <p style="font-size:16px;line-height:1.6;margin:12px 0 18px;color:#294b49;">
+                Google combines trusted execution environments, remote attestation, differential privacy, transparency logs, and a Raft-backed key-management system to make server-side federated learning externally auditable. The goal is to let participants verify what server-side training is allowed to do with their data.
+              </p>
+
+              <a href="https://www.research.google/blog/toward-provably-private-learning-from-federated-data/"
+                style="display:block;text-align:center;background:#176b65;color:#ffffff;text-decoration:none;border-radius:8px;padding:14px 12px;font-size:16px;font-weight:bold;">
+                Open original source · Google Research
+              </a>
+            </td>
+          </tr>
+
+          <tr><td style="padding:0 22px;"><div style="border-top:1px solid #d8e5e1;"></div></td></tr>
+
+          <!-- Article 4 -->
+          <tr>
+            <td style="padding:26px 22px;">
+              <a href="https://vercel.com/blog/how-we-cut-cdn-metadata-lookup-latency-by-91-percent"
+                style="font-size:21px;line-height:1.3;font-weight:bold;color:#145f5a;text-decoration:underline;">
+                How Vercel Cut CDN Metadata Latency by 91% with Indexed Shards
+              </a>
+
+              <p style="font-size:16px;line-height:1.6;margin:12px 0 18px;color:#294b49;">
+                Vercel replaced per-path routing metadata with indexed shards, balancing cache-hit rate against the cost of a cache miss. The migration also demonstrates how offline comparison, shadow traffic, and feature flags can make a high-risk routing change safer.
+              </p>
+
+              <a href="https://vercel.com/blog/how-we-cut-cdn-metadata-lookup-latency-by-91-percent"
+                style="display:block;text-align:center;background:#176b65;color:#ffffff;text-decoration:none;border-radius:8px;padding:14px 12px;font-size:16px;font-weight:bold;">
+                Open original source · Vercel Engineering
+              </a>
+            </td>
+          </tr>
+
+          <tr><td style="padding:0 22px;"><div style="border-top:1px solid #d8e5e1;"></div></td></tr>
+
+          <!-- Article 5 -->
+          <tr>
+            <td style="padding:26px 22px;">
+              <a href="https://www.usenix.org/conference/usenixsecurity26/presentation/kim-daewoo"
+                style="font-size:21px;line-height:1.3;font-weight:bold;color:#145f5a;text-decoration:underline;">
+                How a Virtual Switch Can Leak Data Across Cloud Tenants
+              </a>
+
+              <p style="font-size:16px;line-height:1.6;margin:12px 0 18px;color:#294b49;">
+                Open vSwitch uses shared cache structures to accelerate packet forwarding inside virtualized hosts. The research shows how those same performance mechanisms can reveal packet-header information and traffic rates from another tenant without directly accessing its memory.
+              </p>
+
+              <a href="https://www.usenix.org/conference/usenixsecurity26/presentation/kim-daewoo"
+                style="display:block;text-align:center;background:#176b65;color:#ffffff;text-decoration:none;border-radius:8px;padding:14px 12px;font-size:16px;font-weight:bold;">
+                Open original source · USENIX Security 2026 paper
+              </a>
+            </td>
+          </tr>
+
+          <tr><td style="padding:0 22px;"><div style="border-top:1px solid #d8e5e1;"></div></td></tr>
+
+          <!-- Article 6 -->
+          <tr>
+            <td style="padding:26px 22px;">
+              <a href="https://www.usenix.org/conference/usenixsecurity26/presentation/zhang-yichi"
+                style="font-size:21px;line-height:1.3;font-weight:bold;color:#145f5a;text-decoration:underline;">
+                How an LLM Cache Can Be Hijacked Without a Malicious Prompt
+              </a>
+
+              <p style="font-size:16px;line-height:1.6;margin:12px 0 18px;color:#294b49;">
+                Position-independent KV-cache reuse improves inference efficiency by reusing identical text across different contexts. HijackKV shows that the cached representation can retain attacker-controlled context, allowing a benign-looking cache hit to influence a later victim request.
+              </p>
+
+              <a href="https://www.usenix.org/conference/usenixsecurity26/presentation/zhang-yichi"
+                style="display:block;text-align:center;background:#176b65;color:#ffffff;text-decoration:none;border-radius:8px;padding:14px 12px;font-size:16px;font-weight:bold;">
+                Open original source · USENIX Security 2026 paper
+              </a>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="padding:4px 22px 28px;">
+              <div style="border-top:1px solid #d8e5e1;padding-top:24px;">
+                <p style="font-size:16px;line-height:1.6;margin:0 0 14px;color:#294b49;">
+                  Were this week’s articles relevant?
+                </p>
+
+                <a href="mailto:luciferuxu@gmail.com?subject=Newsletter%20feedback%3A%20Yes"
+                  style="display:inline-block;background:#176b65;color:#ffffff;text-decoration:none;border-radius:7px;padding:11px 18px;font-size:15px;font-weight:bold;margin-right:8px;">
+                  Yes
+                </a>
+
+                <a href="mailto:luciferuxu@gmail.com?subject=Newsletter%20feedback%3A%20No"
+                  style="display:inline-block;border:1px solid #176b65;color:#176b65;text-decoration:none;border-radius:7px;padding:10px 18px;font-size:15px;font-weight:bold;">
+                  No
+                </a>
+
+                <p style="font-size:13px;line-height:1.6;margin:22px 0 8px;color:#6c8581;">
+                  You’re receiving this because you subscribed to lucifer_ux’s weekly reading list.
+                </p>
+
+                <a href="mailto:luciferuxu@gmail.com?subject=Unsubscribe%20me"
+                  style="font-size:13px;color:#176b65;text-decoration:underline;">
+                  Unsubscribe
+                </a>
+              </div>
+            </td>
+          </tr>
+
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
