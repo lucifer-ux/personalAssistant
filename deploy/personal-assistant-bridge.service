@@ -1,0 +1,30 @@
+[Unit]
+Description=Personal Assistant outbound OpenCode Bridge
+Documentation=file:///home/lucifer/workspace/personalAssistant/PROGRESS.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lucifer
+Group=users
+WorkingDirectory=/home/lucifer/workspace/personalAssistant
+# Keep all bridge credentials in this user-only file, outside Git and the Nix store.
+EnvironmentFile=%h/.config/personal-assistant-bridge/bridge.env
+# Ensure a Node 22+ binary is on PATH (NixOS profile/system PATH).
+Environment=PATH=/run/current-system/sw/bin:/home/lucifer/.nix-profile/bin
+ExecStart=/run/current-system/sw/bin/env node /home/lucifer/workspace/personalAssistant/bridge/run.mjs
+UMask=0077
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-write
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=default.target

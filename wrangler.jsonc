@@ -10,6 +10,10 @@
 			{
 				"name": "EMAIL_APPROVAL_DO",
 				"class_name": "EmailApprovalDurableObject"
+			},
+			{
+				"name": "ASSISTANT_DO",
+				"class_name": "AssistantDurableObject"
 			}
 		]
 	},
@@ -17,6 +21,10 @@
 		{
 			"tag": "email-approval-v1",
 			"new_sqlite_classes": ["EmailApprovalDurableObject"]
+		},
+		{
+			"tag": "assistant-v1",
+			"new_sqlite_classes": ["AssistantDurableObject"]
 		}
 	]
 }

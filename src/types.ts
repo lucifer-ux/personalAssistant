@@ -13,6 +13,7 @@ export interface WorkerEnv {
 	GOOGLE_PRIVATE_KEY: string; GOOGLE_SPREADSHEET_ID: string; USER_FETCH_SECRET: string; ALLOWED_TELEGRAM_USER_ID: string;
 	GOOGLE_CLIENT_ID: string; GOOGLE_CLIENT_SECRET: string; GOOGLE_REFRESH_TOKEN: string; GOOGLE_SENDER_EMAIL: string;
 	EMAIL_APPROVAL_DO: EmailApprovalDurableObjectNamespace;
+	BRIDGE_TOKEN: string; ASSISTANT_DO: EmailApprovalDurableObjectNamespace;
 }
 export interface ApprovalRequestState {
 	id: string; telegramUserId: number; chatId: number; recipients: string[]; mode: EmailMode;
