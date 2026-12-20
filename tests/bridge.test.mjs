@@ -6,6 +6,7 @@ import path from 'node:path';
 import { OpenCodeClient, OpenCodeError, discoverOpenCodeServerUrl } from '../bridge/opencode.mjs';
 import { BridgeWorkerClient, WorkerHttpError } from '../bridge/worker-client.mjs';
 import { Bridge } from '../bridge/bridge.mjs';
+import { loadConfig } from '../bridge/config.mjs';
 import { handleBridgeRequest } from '../src/assistant.ts';
 
 function jsonResponse(body, status = 200) {
@@ -172,7 +173,7 @@ test('Worker bridge route requires the configured token and forwards authenticat
 	assert.equal(getMethod.status, 405);
 });
 
-function makeBridgeHarness({ taskClaims = [], controlClaims = [], workerOverrides = {}, opencodeOverrides = {}, config = {}, logger = console } = {}) {
+function makeBridgeHarness({ taskClaims = [], controlClaims = [], workerOverrides = {}, opencodeOverrides = {}, config = {}, logger = console, fetchSleep } = {}) {
 	const worker = {
 		taskClaims: [...taskClaims],
 		controlClaims: [...controlClaims],
@@ -180,6 +181,7 @@ function makeBridgeHarness({ taskClaims = [], controlClaims = [], workerOverride
 		acks: [],
 		heartbeats: [],
 		events: [],
+		reconciliations: [],
 		heartbeatError: null,
 		ackError: null,
 		async poll(lane) {
@@ -206,6 +208,10 @@ function makeBridgeHarness({ taskClaims = [], controlClaims = [], workerOverride
 			this.events.push(event);
 			return { ok: true };
 		},
+		async reconcile(payload) {
+			this.reconciliations.push(payload);
+			return { ok: true };
+		},
 		...workerOverrides,
 	};
 	const calls = { createSession: [], prompt: [], waitIdle: [], getNewMessages: [], listPermissions: [], replyPermission: [], interrupt: [] };
@@ -224,12 +230,20 @@ function makeBridgeHarness({ taskClaims = [], controlClaims = [], workerOverride
 		opencodeWorkingDirectory: '/home/lucifer/workspace',
 		heartbeatIntervalMs: 10,
 		permissionPollIntervalMs: 5,
-		pollIntervalMs: 1,
-		controlPollIntervalMs: 1,
+		idlePollIntervalMs: 15000,
+		activeControlPollIntervalMs: 5,
 		taskTimeoutMs: 60000,
+		reconcileTimeoutMs: 1000,
+		requestTimeoutMs: 1000,
 		...config,
 	};
-	const bridge = new Bridge({ config: bridgeConfig, opencode, worker, logger, fetchSleep: async () => {} });
+	const bridge = new Bridge({
+		config: bridgeConfig,
+		opencode,
+		worker,
+		logger,
+		fetchSleep: fetchSleep ?? (async () => {}),
+	});
 	return { bridge, worker, opencode, calls };
 }
 

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, access } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { isAssistantCommand } from '../src/assistant.ts';
 
 test('assistant command parsing recognizes only explicit commands', () => {
@@ -20,8 +21,14 @@ test('bridge systemd unit keeps credentials in a user-owned environment file out
 	assert.match(unit, /EnvironmentFile=%h\/\.config\/personal-assistant-bridge\/bridge\.env/);
 	assert.match(unit, /ExecStart=.*bridge\/run\.mjs/);
 	assert.match(unit, /Restart=on-failure/);
+	assert.match(unit, /WantedBy=default\.target/);
+	assert.match(unit, /ProtectHome=read-only/);
+	assert.doesNotMatch(unit, /ProtectHome=read-write/);
 	assert.doesNotMatch(unit, /BRIDGE_TOKEN\s*=/);
 	assert.doesNotMatch(unit, /password/i);
+	const match = unit.match(/^ExecStart=(\S+)\s/m);
+	assert.ok(match, 'ExecStart binary should be present');
+	await access(match[1], constants.X_OK);
 });
 
 test('Worker configuration keeps existing newsletter binding and adds additive assistant migration', async () => {

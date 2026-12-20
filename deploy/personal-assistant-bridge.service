@@ -11,16 +11,17 @@ Group=users
 WorkingDirectory=/home/lucifer/workspace/personalAssistant
 # Keep all bridge credentials in this user-only file, outside Git and the Nix store.
 EnvironmentFile=%h/.config/personal-assistant-bridge/bridge.env
-# Ensure a Node 22+ binary is on PATH (NixOS profile/system PATH).
+# Ensure opencode can be discovered through the NixOS/system path.
 Environment=PATH=/run/current-system/sw/bin:/home/lucifer/.nix-profile/bin
-ExecStart=/run/current-system/sw/bin/env node /home/lucifer/workspace/personalAssistant/bridge/run.mjs
+# Validated executable path for the currently available Node 22 NixOS store output.
+ExecStart=/nix/store/g6sw5j5mggzyrfay7r8xd8i2wkkmkw35-nodejs-22.24.0/bin/node /home/lucifer/workspace/personalAssistant/bridge/run.mjs
 UMask=0077
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ProtectHome=read-write
+ProtectHome=read-only
 ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true

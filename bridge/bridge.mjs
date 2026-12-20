@@ -62,11 +62,11 @@ export class Bridge {
 		this.stopController.abort();
 	}
 
-	async safeAck(claim, { ok, result, error }) {
+	async safeAck(claim, { ok, result, error, executionIdle }) {
 		const deadline = Date.now() + Math.max(1000, this.config.heartbeatIntervalMs * 2);
 		for (let attempt = 0; attempt < 3; attempt += 1) {
 			try {
-				await this.worker.ack(claim.job.id, claim.leaseId, { ok, result, error });
+				await this.worker.ack(claim.job.id, claim.leaseId, { ok, result, error, executionIdle });
 				return true;
 			} catch (ackError) {
 				if (ackError instanceof WorkerHttpError && (ackError.status === 409 || ackError.status === 404)) {
@@ -83,9 +83,68 @@ export class Bridge {
 		return false;
 	}
 
+	async reconcileSession(sessionId) {
+		const timeoutMs = this.config.reconcileTimeoutMs ?? 15000;
+		let interrupted = false;
+		try {
+			const interruptTimeout = Math.min(timeoutMs, this.config.requestTimeoutMs ?? timeoutMs);
+			const result = await this.opencode.interrupt(sessionId, { signal: AbortSignal.timeout(interruptTimeout) });
+			interrupted = result?.interrupted === true;
+		} catch (error) {
+			return { idle: false, interrupted: false, reason: `interrupt failed: ${errorMessage(error)}` };
+		}
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(new Error('idle confirmation timed out')), timeoutMs);
+		try {
+			await this.opencode.waitIdle(sessionId, { signal: controller.signal, timeoutMs: 0 });
+			return { idle: true, interrupted };
+		} catch (error) {
+			return {
+				idle: false,
+				interrupted,
+				reason: controller.signal.aborted ? `idle confirmation timed out after ${timeoutMs}ms` : errorMessage(error),
+			};
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
+	async reportReconciliation({ sessionId, jobId, idle, reason }) {
+		if (typeof this.worker.reconcile !== 'function') return;
+		try {
+			await this.worker.reconcile({
+				sessionId,
+				jobId,
+				status: idle ? 'reconciled' : 'uncertain',
+				...(idle ? {} : { detail: reason || 'execution state could not be confirmed idle' }),
+			});
+		} catch (error) {
+			this.logError('Failed to report execution reconciliation', error);
+		}
+	}
+
+	async processReconciliations(reconciliations) {
+		let allIdle = true;
+		for (const reconciliation of reconciliations) {
+			if (!reconciliation || typeof reconciliation.sessionId !== 'string') continue;
+			const result = await this.reconcileSession(reconciliation.sessionId);
+			if (!result.idle) allIdle = false;
+			await this.reportReconciliation({
+				sessionId: reconciliation.sessionId,
+				jobId: reconciliation.jobId,
+				idle: result.idle,
+				reason: result.reason,
+			});
+			this.log(`Reconciled session ${reconciliation.sessionId}: ${result.idle ? 'idle confirmed' : `uncertain (${result.reason ?? 'unknown'})`}`);
+		}
+		return allIdle;
+	}
+
 	async executeClaim(claim, handler) {
 		const { job, leaseId } = claim;
 		let leaseLost = false;
+		let executionIdle;
+		const markExecutionIdle = (value) => { executionIdle = value === true; };
 		const leaseController = new AbortController();
 		const heartbeat = setInterval(async () => {
 			if (leaseLost) return;
@@ -101,24 +160,40 @@ export class Bridge {
 			}
 		}, this.config.heartbeatIntervalMs);
 		heartbeat.unref?.();
+		const sessionId = typeof job.payload?.sessionId === 'string' ? job.payload.sessionId : '';
 		try {
 			const result = await handler({
 				job,
 				leaseId,
 				heartbeatIntervalMs: this.config.heartbeatIntervalMs,
 				signal: combineSignals([leaseController.signal, this.stopController.signal]),
+				markExecutionIdle,
 			});
 			if (leaseLost || this.stopped) {
-				this.log(`Lease was lost before ${job.type} completed; result was not acknowledged`);
+				if (job.type === 'prompt' && sessionId && executionIdle !== undefined) {
+					await this.reportReconciliation({ sessionId, jobId: job.id, idle: executionIdle, reason: 'bridge stopped or lost lease' });
+				}
+				this.log(`Lease was lost or bridge stopped before ${job.type} completed; result was not acknowledged`);
 				return;
 			}
-			await this.safeAck(claim, { ok: true, result });
+			await this.safeAck(claim, {
+				ok: true,
+				result,
+				executionIdle: job.type === 'prompt' ? executionIdle === true : undefined,
+			});
 		} catch (error) {
+			if (job.type === 'prompt' && sessionId && executionIdle !== undefined && (leaseLost || this.stopped)) {
+				await this.reportReconciliation({ sessionId, jobId: job.id, idle: executionIdle, reason: errorMessage(error) });
+			}
 			if (leaseLost || this.stopped) {
 				this.logError(`${job.type} did not complete and was not acknowledged`, error);
 				return;
 			}
-			await this.safeAck(claim, { ok: false, error: errorMessage(error) });
+			await this.safeAck(claim, {
+				ok: false,
+				error: errorMessage(error),
+				executionIdle: job.type === 'prompt' ? executionIdle === true : undefined,
+			});
 		} finally {
 			clearInterval(heartbeat);
 		}
@@ -184,7 +259,7 @@ export class Bridge {
 		};
 	}
 
-	async runTaskJob(job, { signal }) {
+	async runTaskJob(job, { signal, markExecutionIdle }) {
 		if (job.type === 'create_session') {
 			const name = typeof job.payload?.name === 'string' ? job.payload.name : '';
 			if (!name) throw new Error('Session name is missing');
@@ -230,15 +305,31 @@ export class Bridge {
 					signal: combinedSignal,
 					timeoutMs: 0,
 				});
-				const outcome = await this.opencode.getNewMessages(sessionId, lastCursor, { signal });
-				if (outcome.error) throw new Error(`OpenCode execution failed: ${outcome.error}`);
+				const outcome = await this.opencode.getNewMessages(sessionId, lastCursor, { signal: combinedSignal });
+				if (outcome.error) {
+					markExecutionIdle?.(true);
+					throw new Error(`OpenCode execution failed: ${outcome.error}`);
+				}
+				markExecutionIdle?.(true);
 				return {
 					sessionId,
 					text: outcome.text,
 					cursor: outcome.cursor,
 				};
 			} catch (error) {
-				if (timeoutSignal.aborted) throw new Error(`OpenCode task timed out after ${this.config.taskTimeoutMs}ms`);
+				stopWatcher();
+				const timedOut = timeoutSignal.aborted;
+				const reconciliation = await this.reconcileSession(sessionId);
+				markExecutionIdle?.(reconciliation.idle);
+				if (timedOut) {
+					throw new Error(
+						`OpenCode task timed out after ${this.config.taskTimeoutMs}ms` +
+						(reconciliation.idle ? ' (interrupted and confirmed idle)' : `; execution state remains uncertain: ${reconciliation.reason ?? 'idle not confirmed'}`),
+					);
+				}
+				if (!reconciliation.idle) {
+					throw new Error(`${errorMessage(error)}; execution state remains uncertain: ${reconciliation.reason ?? 'idle not confirmed'}`);
+				}
 				throw error;
 			} finally {
 				stopWatcher();
@@ -268,10 +359,9 @@ export class Bridge {
 	}
 
 	async processTaskClaim(claim) {
-		const job = { ...claim.job, leaseId: claim.leaseId };
-		await this.executeClaim(claim, ({ job: leasedJob, signal }) => this.runTaskJob(
-			{ ...leasedJob, leaseId: claim.leaseId },
-			{ signal },
+		await this.executeClaim(claim, ({ signal, markExecutionIdle }) => this.runTaskJob(
+			{ ...claim.job, leaseId: claim.leaseId },
+			{ signal, markExecutionIdle },
 		));
 	}
 
@@ -287,6 +377,9 @@ export class Bridge {
 		} catch (error) {
 			this.logError('Task poll failed', error);
 			return false;
+		}
+		if (Array.isArray(claim?.reconciliations) && claim.reconciliations.length > 0) {
+			return this.processReconciliations(claim.reconciliations);
 		}
 		if (!claim?.job) return false;
 		this.taskActive = true;
@@ -312,17 +405,26 @@ export class Bridge {
 		return true;
 	}
 
-	async taskLoop() {
-		while (!this.stopped) {
-			const handled = await this.tickTask();
-			if (!handled) await this.fetchSleep(this.config.pollIntervalMs, this.stopController.signal);
-		}
-	}
-
-	async controlLoop() {
-		while (!this.stopped) {
-			const handled = await this.tickControl();
-			if (!handled) await this.fetchSleep(this.config.controlPollIntervalMs, this.stopController.signal);
+	async runActiveTaskClaim(claim) {
+		this.taskActive = true;
+		const controlController = new AbortController();
+		const controlLoop = (async () => {
+			while (!this.stopped && !controlController.signal.aborted) {
+				const handled = await this.tickControl();
+				if (!handled && !controlController.signal.aborted) {
+					await this.fetchSleep(
+						this.config.activeControlPollIntervalMs,
+						combineSignals([this.stopController.signal, controlController.signal]),
+					);
+				}
+			}
+		})();
+		try {
+			await this.processTaskClaim(claim);
+		} finally {
+			controlController.abort();
+			this.taskActive = false;
+			await controlLoop.catch((error) => this.logError('Active control loop failed', error));
 		}
 	}
 
@@ -331,8 +433,34 @@ export class Bridge {
 		this.stopController = new AbortController();
 		await this.opencode.health();
 		this.log('Connected to existing OpenCode service; starting outbound polling');
-		this.controlLoopPromise = this.controlLoop();
-		this.taskLoopPromise = this.taskLoop();
-		await Promise.all([this.controlLoopPromise, this.taskLoopPromise]);
+		while (!this.stopped) {
+			let handled = false;
+			let poll;
+			try {
+				poll = await this.worker.poll('any');
+			} catch (error) {
+				this.logError('Poll failed', error);
+			}
+			if (poll) {
+				try {
+					if (Array.isArray(poll.reconciliations) && poll.reconciliations.length > 0) {
+						handled = await this.processReconciliations(poll.reconciliations);
+					} else if (poll.job) {
+						if (poll.job.lane === 'control') {
+							await this.processControlClaim(poll);
+						} else {
+							await this.runActiveTaskClaim(poll);
+						}
+						handled = true;
+					}
+				} catch (error) {
+					this.logError('Bridge work handling failed', error);
+					handled = false;
+				}
+			}
+			if (!handled && !this.stopped) {
+				await this.fetchSleep(this.config.idlePollIntervalMs, this.stopController.signal);
+			}
+		}
 	}
 }

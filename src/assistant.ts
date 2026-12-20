@@ -2,7 +2,7 @@ import type { WorkerEnv } from './types';
 
 const ASSISTANT_COMMAND_PATTERN = /^\/(new|sessions|use|status|cancel|assistant_off)(?:@\w+)?(?:\s|$)/i;
 const BRIDGE_PATH_PREFIX = '/internal/bridge/';
-const ALLOWED_BRIDGE_ACTIONS = new Set(['poll', 'heartbeat', 'ack', 'event']);
+const ALLOWED_BRIDGE_ACTIONS = new Set(['poll', 'heartbeat', 'ack', 'event', 'reconcile']);
 
 export function isAssistantCommand(text: string): boolean {
 	return ASSISTANT_COMMAND_PATTERN.test(text.trim());

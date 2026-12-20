@@ -57,7 +57,7 @@ export class BridgeWorkerClient {
 		return this.post('heartbeat', { workerId: this.workerId, jobId, leaseId });
 	}
 
-	async ack(jobId, leaseId, { ok, result, error }) {
+	async ack(jobId, leaseId, { ok, result, error, executionIdle }) {
 		return this.post('ack', {
 			workerId: this.workerId,
 			jobId,
@@ -65,10 +65,21 @@ export class BridgeWorkerClient {
 			ok,
 			...(result !== undefined ? { result } : {}),
 			...(error !== undefined ? { error } : {}),
+			...(executionIdle !== undefined ? { executionIdle } : {}),
 		});
 	}
 
 	async event(event) {
 		return this.post('event', { workerId: this.workerId, ...event });
+	}
+
+	async reconcile({ sessionId, jobId, status, detail }) {
+		return this.post('reconcile', {
+			workerId: this.workerId,
+			sessionId,
+			...(jobId ? { jobId } : {}),
+			status,
+			...(detail ? { detail } : {}),
+		});
 	}
 }

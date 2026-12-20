@@ -19,8 +19,8 @@ function createHarness(options = {}) {
 	});
 	const claim = (lane, workerId = 'bridge-a') => doCall(instance, '/bridge/poll', { workerId, lane });
 	const heartbeat = (jobId, leaseId, workerId = 'bridge-a') => doCall(instance, '/bridge/heartbeat', { workerId, jobId, leaseId });
-	const ack = (jobId, leaseId, { ok, result, error, workerId = 'bridge-a' } = {}) => doCall(instance, '/bridge/ack', {
-		workerId, jobId, leaseId, ok, result, error,
+	const ack = (jobId, leaseId, { ok, result, error, executionIdle, workerId = 'bridge-a' } = {}) => doCall(instance, '/bridge/ack', {
+		workerId, jobId, leaseId, ok, result, error, ...(executionIdle !== undefined ? { executionIdle } : {}),
 	});
 	const event = (body) => doCall(instance, '/bridge/event', body);
 	const callback = (data, overrides = {}) => doCall(instance, '/telegram/callback', {
@@ -170,11 +170,13 @@ test('leases heartbeat, one active task limit, cursor persistence, ack idempoten
 	const ack1 = await h.ack(job.id, leaseId, {
 		ok: true,
 		result: { sessionId, text: 'first answer', cursor: 'msg_1' },
+		executionIdle: true,
 	});
 	assert.equal(ack1.status, 200);
 	const ackDuplicate = await h.ack(job.id, leaseId, {
 		ok: true,
 		result: { sessionId, text: 'first answer', cursor: 'msg_1' },
+		executionIdle: true,
 	});
 	assert.equal(ackDuplicate.status, 200);
 	assert.equal(ackDuplicate.payload.duplicate, true);
@@ -211,6 +213,7 @@ test('leases heartbeat, one active task limit, cursor persistence, ack idempoten
 	const nextAck = await h.ack(nextClaim.payload.job.id, nextClaim.payload.leaseId, {
 		ok: true,
 		result: { sessionId, text: 'second answer', cursor: 'msg_2' },
+		executionIdle: true,
 	});
 	assert.equal(nextAck.status, 200);
 });
@@ -255,6 +258,7 @@ test('pending jobs survive a bridge restart and are claimed once', async () => {
 	const ack = await h.ack(job.id, leaseId, {
 		ok: true,
 		result: { sessionId, text: 'recovered answer', cursor: 'msg_recovered' },
+		executionIdle: true,
 	});
 	assert.equal(ack.status, 200);
 	const user = await h.storage.get('user:123');
@@ -324,7 +328,7 @@ test('permission events create expiring bound buttons; callbacks validate owner,
 	});
 	assert.equal(controlAck.status, 200);
 	assert.ok((await listValues(h.storage, 'outbox:')).some((message) => message.text.includes('approved once')));
-	await h.ack(job.id, leaseId, { ok: true, result: { sessionId, text: 'done', cursor: 'm2' } });
+	await h.ack(job.id, leaseId, { ok: true, result: { sessionId, text: 'done', cursor: 'm2' }, executionIdle: true });
 });
 
 test('expired permission callback is rejected without creating a job', async () => {
@@ -373,4 +377,150 @@ test('outbox flush retries after Telegram failure and clears after success', asy
 	} finally {
 		globalThis.fetch = originalFetch;
 	}
+});
+
+test('uncertain execution blocks new tasks until reconciliation clears the barrier', async () => {
+	const h = createHarness({ env: { ASSISTANT_LEASE_TTL_MS: 1000 } });
+	const sessionId = await createSelectedSession(h, 'reconcile');
+	await h.sendText('first risky prompt');
+	await h.sendText('second queued prompt');
+	const claim = await h.claim('task');
+	assert.equal(claim.status, 200);
+	assert.equal(claim.payload.job.type, 'prompt');
+	const { job, leaseId } = claim.payload;
+	let execution = await h.storage.get(`execution:${sessionId}`);
+	assert.equal(execution.state, 'running');
+	assert.equal(execution.jobId, job.id);
+
+	h.advance(1001);
+	const blockedPoll = await h.claim('task', 'bridge-restarted');
+	assert.equal(blockedPoll.status, 200);
+	assert.equal(blockedPoll.payload.job, null);
+	assert.equal(blockedPoll.payload.reconciliations.length, 1);
+	assert.equal(blockedPoll.payload.reconciliations[0].sessionId, sessionId);
+	execution = await h.storage.get(`execution:${sessionId}`);
+	assert.equal(execution.state, 'uncertain');
+	const pendingPrompts = (await listValues(h.storage, 'job:')).filter((item) => item.type === 'prompt' && item.status === 'pending');
+	assert.equal(pendingPrompts.length, 1);
+
+	const stillUncertain = await h.instance.fetch(new Request('https://assistant/bridge/reconcile', {
+		method: 'POST', headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ workerId: 'bridge-restarted', sessionId, jobId: job.id, status: 'uncertain', detail: 'still active' }),
+	}));
+	assert.equal(stillUncertain.status, 200);
+	const blockedAgain = await h.claim('task', 'bridge-restarted');
+	assert.equal(blockedAgain.payload.job, null);
+	assert.equal(blockedAgain.payload.reconciliations[0].sessionId, sessionId);
+	assert.equal((await listValues(h.storage, 'job:')).filter((item) => item.type === 'prompt' && item.status === 'leased').length, 0);
+
+	const reconciled = await h.instance.fetch(new Request('https://assistant/bridge/reconcile', {
+		method: 'POST', headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ workerId: 'bridge-restarted', sessionId, jobId: job.id, status: 'reconciled' }),
+	}));
+	assert.equal(reconciled.status, 200);
+	assert.equal(await h.storage.get(`execution:${sessionId}`), undefined);
+	const nextClaim = await h.claim('task', 'bridge-restarted');
+	assert.equal(nextClaim.payload.job.type, 'prompt');
+	assert.equal(nextClaim.payload.job.payload.text, 'second queued prompt');
+});
+
+test('failed prompt without idle confirmation creates a blocking execution barrier', async () => {
+	const h = createHarness();
+	const sessionId = await createSelectedSession(h, 'failed');
+	await h.sendText('prompt that times out');
+	const claim = await h.claim('task');
+	const failedAck = await h.ack(claim.payload.job.id, claim.payload.leaseId, {
+		ok: false,
+		error: 'OpenCode task timed out; execution state remains uncertain',
+		executionIdle: false,
+	});
+	assert.equal(failedAck.status, 200);
+	const execution = await h.storage.get(`execution:${sessionId}`);
+	assert.equal(execution.state, 'uncertain');
+	await h.sendText('next prompt');
+	const blocked = await h.claim('task');
+	assert.equal(blocked.payload.job, null);
+	assert.equal(blocked.payload.reconciliations[0].sessionId, sessionId);
+	await h.instance.fetch(new Request('https://assistant/bridge/reconcile', {
+		method: 'POST', headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ workerId: 'bridge-a', sessionId, jobId: claim.payload.job.id, status: 'reconciled' }),
+	}));
+	const unblocked = await h.claim('task');
+	assert.equal(unblocked.payload.job.payload.text, 'next prompt');
+});
+
+test('retrying an ack after an outcome crash completes session update and notification exactly once', async () => {
+	const h = createHarness();
+	await h.sendText('/new recoverable');
+	const claim = await h.claim('task');
+	const originalApply = h.instance.applyJobOutcome.bind(h.instance);
+	let applyCalls = 0;
+	h.instance.applyJobOutcome = async (job) => {
+		applyCalls += 1;
+		if (applyCalls === 1) throw new Error('simulated crash before outcome');
+		return originalApply(job);
+	};
+	const failedAck = await h.ack(claim.payload.job.id, claim.payload.leaseId, {
+		ok: true,
+		result: { sessionId: 'ses_recoverable', title: 'recoverable', cursor: null },
+	});
+	assert.equal(failedAck.status, 500);
+	const interrupted = await h.storage.get(`job:${claim.payload.job.id}`);
+	assert.equal(interrupted.status, 'completed');
+	assert.equal(interrupted.outcomeApplied, false);
+	h.instance.applyJobOutcome = originalApply;
+
+	const retryAck = await h.ack(claim.payload.job.id, claim.payload.leaseId, {
+		ok: true,
+		result: { sessionId: 'ses_recoverable', title: 'recoverable', cursor: null },
+	});
+	assert.equal(retryAck.status, 200);
+	assert.equal(retryAck.payload.duplicate, true);
+	const user = await h.storage.get('user:123');
+	assert.ok(user.sessions.ses_recoverable);
+	assert.equal(user.selectedSessionId, 'ses_recoverable');
+	const createdMessages = (await listValues(h.storage, 'outbox:')).filter((message) => message.text.includes('Created and selected'));
+	assert.equal(createdMessages.length, 1);
+
+	const thirdAck = await h.ack(claim.payload.job.id, claim.payload.leaseId, {
+		ok: true,
+		result: { sessionId: 'ses_recoverable', title: 'recoverable', cursor: null },
+	});
+	assert.equal(thirdAck.status, 200);
+	assert.equal((await listValues(h.storage, 'outbox:')).filter((message) => message.text.includes('Created and selected')).length, 1);
+});
+
+test('retrying an ack after a partial prompt outcome does not duplicate notifications or corrupt the cursor', async () => {
+	const h = createHarness();
+	const sessionId = await createSelectedSession(h, 'cursor');
+	await h.sendText('partial outcome');
+	const claim = await h.claim('task');
+	const originalQueue = h.instance.queueOutbox.bind(h.instance);
+	let threw = false;
+	h.instance.queueOutbox = async (input) => {
+		if (!threw && input.dedupeId?.endsWith(':prompt')) {
+			threw = true;
+			throw new Error('simulated crash after cursor write');
+		}
+		return originalQueue(input);
+	};
+	const failedAck = await h.ack(claim.payload.job.id, claim.payload.leaseId, {
+		ok: true,
+		result: { sessionId, text: 'final answer', cursor: 'cursor_final' },
+		executionIdle: true,
+	});
+	assert.equal(failedAck.status, 500);
+	let user = await h.storage.get('user:123');
+	assert.equal(user.sessions[sessionId].lastMessageCursor, 'cursor_final');
+	assert.equal((await listValues(h.storage, 'outbox:')).filter((message) => message.text === 'final answer').length, 0);
+	h.instance.queueOutbox = originalQueue;
+	const retryAck = await h.ack(claim.payload.job.id, claim.payload.leaseId, {
+		ok: true,
+		result: { sessionId, text: 'final answer', cursor: 'cursor_final' },
+		executionIdle: true,
+	});
+	assert.equal(retryAck.status, 200);
+	user = await h.storage.get('user:123');
+	assert.equal(user.sessions[sessionId].lastMessageCursor, 'cursor_final');
+	assert.equal((await listValues(h.storage, 'outbox:')).filter((message) => message.text === 'final answer').length, 1);
 });

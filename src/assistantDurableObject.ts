@@ -63,6 +63,17 @@ interface AssistantJob {
 	lastLeaseId?: string;
 	result?: Record<string, unknown>;
 	error?: string;
+	executionIdle?: boolean;
+	outcomeApplied?: boolean;
+}
+
+interface ExecutionBarrier {
+	sessionId: string;
+	jobId: string;
+	state: 'running' | 'uncertain';
+	reason?: string;
+	updatedAt: number;
+	notifiedUncertain?: boolean;
 }
 
 interface OutboxMessage {
@@ -70,6 +81,7 @@ interface OutboxMessage {
 	chatId: number;
 	text: string;
 	replyMarkup?: Record<string, unknown>;
+	dedupeId?: string;
 	createdAt: number;
 	attempts: number;
 	nextAttemptAt: number;
@@ -168,6 +180,7 @@ export class AssistantDurableObject {
 			if (url.pathname === '/bridge/heartbeat') return await this.handleHeartbeat(body);
 			if (url.pathname === '/bridge/ack') return await this.handleAck(body);
 			if (url.pathname === '/bridge/event') return await this.handleBridgeEvent(body);
+			if (url.pathname === '/bridge/reconcile') return await this.handleReconcile(body);
 			if (url.pathname === '/telegram/text') return await this.handleTelegramText(body);
 			if (url.pathname === '/telegram/callback') return await this.handleTelegramCallback(body);
 			return jsonResponse({ ok: false, error: 'Not Found' }, 404);
@@ -225,6 +238,36 @@ export class AssistantDurableObject {
 		await this.storage.put(`job:${job.id}`, job);
 	}
 
+	async getExecution(sessionId: string): Promise<ExecutionBarrier | undefined> {
+		return this.storage.get<ExecutionBarrier>(`execution:${sessionId}`);
+	}
+
+	async putExecution(execution: ExecutionBarrier): Promise<void> {
+		await this.storage.put(`execution:${execution.sessionId}`, execution);
+	}
+
+	async listExecutions(): Promise<ExecutionBarrier[]> {
+		const entries = await this.storage.list<ExecutionBarrier>({ prefix: 'execution:' });
+		return [...entries.values()].sort((a, b) => a.updatedAt - b.updatedAt || a.sessionId.localeCompare(b.sessionId));
+	}
+
+	async deleteExecution(sessionId: string): Promise<void> {
+		await this.storage.delete(`execution:${sessionId}`);
+	}
+
+	async notifyExecutionUncertain(execution: ExecutionBarrier, text: string): Promise<void> {
+		if (execution.notifiedUncertain) return;
+		execution.notifiedUncertain = true;
+		await this.putExecution(execution);
+		const job = await this.getJob(execution.jobId);
+		if (!job) return;
+		await this.queueOutbox({
+			chatId: job.chatId,
+			text,
+			dedupeId: `execution:${execution.jobId}:uncertain`,
+		});
+	}
+
 	async createJob(input: {
 		lane: JobLane;
 		type: JobType;
@@ -257,24 +300,45 @@ export class AssistantDurableObject {
 		chatId: number;
 		text: string;
 		replyMarkup?: Record<string, unknown>;
+		dedupeId?: string;
 	}): Promise<OutboxMessage[]> {
 		const now = this.now();
 		const messages: OutboxMessage[] = [];
 		const chunks = input.replyMarkup ? [input.text] : splitTelegramText(input.text);
-		for (const text of chunks) {
-			const id = `msg_${randomToken()}`;
-			const sequence = ((await this.storage.get<number>('meta:outboxSequence')) ?? 0) + 1;
-			await this.storage.put('meta:outboxSequence', sequence);
+		for (let index = 0; index < chunks.length; index += 1) {
+			const text = chunks[index];
+			let key: string;
+			let id: string;
+			let dedupeId: string | undefined;
+			if (input.dedupeId) {
+				dedupeId = chunks.length > 1 ? `${input.dedupeId}:${index}` : input.dedupeId;
+				if (await this.storage.get(`outboxDone:${dedupeId}`)) continue;
+				let mapping = await this.storage.get<{ sequence: number; id: string }>(`outboxMap:${dedupeId}`);
+				if (!mapping) {
+					const sequence = ((await this.storage.get<number>('meta:outboxSequence')) ?? 0) + 1;
+					await this.storage.put('meta:outboxSequence', sequence);
+					mapping = { sequence, id: `msg_${randomToken()}` };
+					await this.storage.put(`outboxMap:${dedupeId}`, mapping);
+				}
+				id = mapping.id;
+				key = `outbox:${String(mapping.sequence).padStart(13, '0')}:${id}`;
+			} else {
+				id = `msg_${randomToken()}`;
+				const sequence = ((await this.storage.get<number>('meta:outboxSequence')) ?? 0) + 1;
+				await this.storage.put('meta:outboxSequence', sequence);
+				key = `outbox:${String(sequence).padStart(13, '0')}:${id}`;
+			}
 			const message: OutboxMessage = {
 				id,
 				chatId: input.chatId,
 				text,
 				replyMarkup: input.replyMarkup,
+				dedupeId,
 				createdAt: now,
 				attempts: 0,
 				nextAttemptAt: now,
 			};
-			await this.storage.put(`outbox:${String(sequence).padStart(13, '0')}:${id}`, message);
+			await this.storage.put(key, message);
 			messages.push(message);
 		}
 		await this.scheduleAlarm();
@@ -311,6 +375,10 @@ export class AssistantDurableObject {
 			for (const [key, message] of messages) {
 				if (message.nextAttemptAt > now) continue;
 				if (sent >= 20) break;
+				if (message.dedupeId && await this.storage.get(`outboxDone:${message.dedupeId}`)) {
+					await this.storage.delete(key);
+					continue;
+				}
 				try {
 					const base = this.env.TELEGRAM_API_BASE || 'https://api.telegram.org';
 					const response = await fetch(`${base}/bot${this.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
@@ -324,6 +392,7 @@ export class AssistantDurableObject {
 					});
 					const payload = (await response.json().catch(() => null)) as { ok?: boolean } | null;
 					if (!response.ok || !payload?.ok) throw new Error(`Telegram API status ${response.status}`);
+					if (message.dedupeId) await this.storage.put(`outboxDone:${message.dedupeId}`, { at: now });
 					await this.storage.delete(key);
 					sent += 1;
 				} catch (error) {
@@ -339,6 +408,47 @@ export class AssistantDurableObject {
 		}
 	}
 
+	async recoverPendingOutcomes(): Promise<void> {
+		const jobs = await this.listJobs();
+		for (const job of jobs) {
+			if ((job.status === 'completed' || job.status === 'failed') && job.outcomeApplied !== true) {
+				try {
+					await this.applyJobOutcome(job);
+					job.outcomeApplied = true;
+					await this.putJob(job);
+				} catch (error) {
+					console.error(`Assistant outcome recovery failed for job ${job.id}: ${error instanceof Error ? error.name : 'unknown error'}`);
+				}
+			}
+		}
+	}
+
+	async markExecutionUncertain(execution: ExecutionBarrier, reason: string, notification: string): Promise<ExecutionBarrier> {
+		const updated: ExecutionBarrier = {
+			...execution,
+			state: 'uncertain',
+			reason,
+			updatedAt: this.now(),
+		};
+		await this.putExecution(updated);
+		await this.notifyExecutionUncertain(updated, notification);
+		return updated;
+	}
+
+	async clearExecution(sessionId: string, previous?: ExecutionBarrier): Promise<void> {
+		await this.deleteExecution(sessionId);
+		if (previous?.notifiedUncertain) {
+			const job = await this.getJob(previous.jobId);
+			if (job) {
+				await this.queueOutbox({
+					chatId: job.chatId,
+					text: 'OpenCode execution is confirmed idle. New tasks can proceed.',
+					dedupeId: `execution:${previous.jobId}:reconciled`,
+				});
+			}
+		}
+	}
+
 	async sweepExpiredLeases(): Promise<void> {
 		const now = this.now();
 		const jobs = await this.listJobs();
@@ -350,10 +460,43 @@ export class AssistantDurableObject {
 				job.lease = undefined;
 				job.updatedAt = now;
 				await this.putJob(job);
-				await this.queueOutbox({
-					chatId: job.chatId,
-					text: 'A previous assistant task was interrupted before completion and will not be replayed automatically. Send a new request if you want to try again.',
-				});
+				const sessionId = typeof job.payload.sessionId === 'string' ? job.payload.sessionId : null;
+				if (job.type === 'prompt' && sessionId) {
+					const existing = await this.getExecution(sessionId);
+					const execution: ExecutionBarrier = {
+						sessionId,
+						jobId: job.id,
+						state: 'uncertain',
+						reason: 'Lease expired before idle confirmation',
+						updatedAt: now,
+						notifiedUncertain: existing?.jobId === job.id ? existing.notifiedUncertain : false,
+					};
+					await this.putExecution(execution);
+					await this.notifyExecutionUncertain(
+						execution,
+						'A previous assistant task was interrupted before completion and will not be replayed automatically. New tasks are blocked until the OpenCode session is confirmed idle.',
+					);
+				} else {
+					await this.queueOutbox({
+						chatId: job.chatId,
+						text: 'A previous assistant task was interrupted before completion and will not be replayed automatically. Send a new request if you want to try again.',
+						dedupeId: `execution:${job.id}:interrupted`,
+					});
+				}
+			}
+		}
+		await this.recoverPendingOutcomes();
+		const executions = await this.listExecutions();
+		for (const execution of executions) {
+			if (execution.state === 'running') {
+				const job = await this.getJob(execution.jobId);
+				if (!job || job.status !== 'leased') {
+					await this.markExecutionUncertain(
+						execution,
+						'Execution ownership lost before idle confirmation',
+						'A previous assistant task was interrupted before completion and will not be replayed automatically. New tasks are blocked until the OpenCode session is confirmed idle.',
+					);
+				}
 			}
 		}
 		const permissions = await this.storage.list<PermissionBinding>({ prefix: 'permission:' });
@@ -533,6 +676,11 @@ export class AssistantDurableObject {
 			lines.push('Active task: none');
 		}
 		lines.push(`Queued tasks: ${pendingTasks}`);
+		const executions = await this.listExecutions();
+		if (executions.length > 0) {
+			lines.push(`Blocked OpenCode executions: ${executions.map((execution) => `${sessionIdForDisplay(execution.sessionId)} (${execution.state})`).join(', ')}`);
+			lines.push('New tasks are blocked until execution reconciliation confirms the session idle.');
+		}
 		if (lastJob) {
 			lines.push(`Last job: ${lastJob.type} (${lastJob.status}) at ${new Date(lastJob.updatedAt).toISOString()}`);
 			if (lastJob.status === 'ambiguous') lines.push('Note: interrupted job was not replayed automatically.');
@@ -541,19 +689,7 @@ export class AssistantDurableObject {
 		return { ok: true, handled: true };
 	}
 
-	async handlePoll(body: Record<string, unknown>): Promise<Response> {
-		const workerId = body.workerId;
-		const lane = body.lane;
-		if (typeof workerId !== 'string' || !workerId || (lane !== 'task' && lane !== 'control')) {
-			return jsonResponse({ ok: false, error: 'workerId and lane are required' }, 400);
-		}
-		await this.sweepExpiredLeases();
-		const jobs = await this.listJobs();
-		if (lane === 'task' && jobs.some((job) => job.lane === 'task' && job.status === 'leased')) {
-			return jsonResponse({ ok: true, job: null });
-		}
-		const next = jobs.find((job) => job.lane === lane && job.status === 'pending');
-		if (!next) return jsonResponse({ ok: true, job: null });
+	async leaseJob(next: AssistantJob, workerId: string): Promise<Response> {
 		const now = this.now();
 		const ttl = parsePositiveNumber(this.env.ASSISTANT_LEASE_TTL_MS, 30_000);
 		next.status = 'leased';
@@ -566,9 +702,11 @@ export class AssistantDurableObject {
 			expiresAt: now + ttl,
 		};
 		if (next.type === 'prompt' && typeof next.payload.sessionId === 'string') {
+			const sessionId = next.payload.sessionId;
 			const user = await this.getUser(next.userId);
-			const session = user.sessions[next.payload.sessionId];
+			const session = user.sessions[sessionId];
 			next.payload = { ...next.payload, cursor: session?.lastMessageCursor ?? null };
+			await this.putExecution({ sessionId, jobId: next.id, state: 'running', updatedAt: now });
 		}
 		await this.putJob(next);
 		await this.scheduleAlarm();
@@ -586,6 +724,40 @@ export class AssistantDurableObject {
 			leaseId: next.lease.leaseId,
 			expiresAt: next.lease.expiresAt,
 		});
+	}
+
+	async handlePoll(body: Record<string, unknown>): Promise<Response> {
+		const workerId = body.workerId;
+		const lane = body.lane;
+		if (typeof workerId !== 'string' || !workerId || (lane !== 'task' && lane !== 'control' && lane !== 'any')) {
+			return jsonResponse({ ok: false, error: 'workerId and lane (task, control or any) are required' }, 400);
+		}
+		await this.sweepExpiredLeases();
+		const jobs = await this.listJobs();
+		if (lane === 'control' || lane === 'any') {
+			const control = jobs.find((job) => job.lane === 'control' && job.status === 'pending');
+			if (control) return this.leaseJob(control, workerId);
+			if (lane === 'control') return jsonResponse({ ok: true, job: null });
+		}
+		const taskLeased = jobs.some((job) => job.lane === 'task' && job.status === 'leased');
+		const executions = await this.listExecutions();
+		const reconciliations = executions
+			.filter((execution) => execution.state === 'uncertain')
+			.map((execution) => ({
+				sessionId: execution.sessionId,
+				jobId: execution.jobId,
+				reason: execution.reason ?? 'Execution state is uncertain',
+			}));
+		if (taskLeased || reconciliations.length > 0 || executions.length > 0) {
+			return jsonResponse({
+				ok: true,
+				job: null,
+				...(taskLeased ? {} : { reconciliations }),
+			});
+		}
+		const next = jobs.find((job) => job.lane === 'task' && job.status === 'pending');
+		if (!next) return jsonResponse({ ok: true, job: null, reconciliations: [] });
+		return this.leaseJob(next, workerId);
 	}
 
 	async handleHeartbeat(body: Record<string, unknown>): Promise<Response> {
@@ -613,6 +785,7 @@ export class AssistantDurableObject {
 		const jobId = body.jobId;
 		const leaseId = body.leaseId;
 		const ok = body.ok === true;
+		const executionIdle = body.executionIdle === true ? true : body.executionIdle === false ? false : undefined;
 		if (typeof jobId !== 'string' || typeof leaseId !== 'string') {
 			return jsonResponse({ ok: false, error: 'jobId and leaseId are required' }, 400);
 		}
@@ -621,6 +794,11 @@ export class AssistantDurableObject {
 		const now = this.now();
 		if (!job) return jsonResponse({ ok: false, error: 'Job not found' }, 404);
 		if ((job.status === 'completed' || job.status === 'failed') && job.lastLeaseId === leaseId) {
+			if (job.outcomeApplied !== true) {
+				await this.applyJobOutcome(job);
+				job.outcomeApplied = true;
+				await this.putJob(job);
+			}
 			return jsonResponse({ ok: true, duplicate: true });
 		}
 		if (job.status !== 'leased' || !job.lease || job.lease.leaseId !== leaseId) {
@@ -631,71 +809,108 @@ export class AssistantDurableObject {
 		job.updatedAt = now;
 		job.result = ok && body.result && typeof body.result === 'object' ? (body.result as Record<string, unknown>) : undefined;
 		job.error = !ok ? truncate(body.error, 1000) || 'OpenCode request failed' : undefined;
+		job.executionIdle = executionIdle;
+		job.outcomeApplied = false;
 		job.status = ok ? 'completed' : 'failed';
 		await this.putJob(job);
 		await this.applyJobOutcome(job);
+		job.outcomeApplied = true;
+		await this.putJob(job);
 		await this.scheduleAlarm();
 		return jsonResponse({ ok: true });
 	}
 
 	async applyJobOutcome(job: AssistantJob): Promise<void> {
+		const now = this.now();
+		const result = job.result ?? {};
+		const payloadSessionId = typeof job.payload.sessionId === 'string' ? job.payload.sessionId : '';
+		const resultSessionId = typeof result.sessionId === 'string' ? result.sessionId : '';
+		const sessionId = job.type === 'prompt' ? (resultSessionId || payloadSessionId) : '';
+		if (job.type === 'prompt' && sessionId) {
+			const existing = await this.getExecution(sessionId);
+			if (job.executionIdle === true) {
+				if (existing && existing.jobId === job.id) await this.clearExecution(sessionId, existing);
+			} else {
+				const execution: ExecutionBarrier = {
+					sessionId,
+					jobId: job.id,
+					state: 'uncertain',
+					reason: job.error || 'Execution state was not confirmed idle',
+					updatedAt: now,
+					notifiedUncertain: existing?.jobId === job.id ? existing.notifiedUncertain : false,
+				};
+				await this.putExecution(execution);
+				await this.notifyExecutionUncertain(
+					execution,
+					'OpenCode execution state could not be confirmed idle. New tasks are blocked until the session is reconciled.',
+				);
+			}
+		}
 		if (job.status === 'failed') {
 			await this.queueOutbox({
 				chatId: job.chatId,
 				text: `Task failed: ${job.error || 'OpenCode request failed'}`,
+				dedupeId: `job:${job.id}:failed`,
 			});
 			return;
 		}
-		const result = job.result ?? {};
 		if (job.type === 'create_session') {
-			const sessionId = result.sessionId;
-			if (typeof sessionId !== 'string' || !sessionId) {
-				await this.queueOutbox({ chatId: job.chatId, text: 'Task failed: OpenCode did not return a session ID.' });
+			const createdSessionId = result.sessionId;
+			if (typeof createdSessionId !== 'string' || !createdSessionId) {
+				await this.queueOutbox({
+					chatId: job.chatId,
+					text: 'Task failed: OpenCode did not return a session ID.',
+					dedupeId: `job:${job.id}:invalid-session`,
+				});
 				return;
 			}
 			const name = typeof job.payload.name === 'string' ? job.payload.name : 'Assistant session';
 			const user = await this.getUser(job.userId);
-			const now = this.now();
+			const existing = user.sessions[createdSessionId];
 			const mapping: SessionMapping = {
-				id: sessionId,
+				id: createdSessionId,
 				name,
 				title: typeof result.title === 'string' && result.title ? result.title : name,
-				createdAt: now,
+				createdAt: existing?.createdAt ?? now,
 				updatedAt: now,
-				lastMessageCursor: typeof result.cursor === 'string' ? result.cursor : null,
+				lastMessageCursor: typeof result.cursor === 'string' ? result.cursor : existing?.lastMessageCursor ?? null,
 			};
-			user.sessions[sessionId] = mapping;
-			user.selectedSessionId = sessionId;
+			user.sessions[createdSessionId] = mapping;
+			user.selectedSessionId = createdSessionId;
 			user.assistantMode = true;
 			await this.saveUser(user);
 			await this.queueOutbox({
 				chatId: job.chatId,
-				text: `Created and selected OpenCode session “${name}”.\nID: ${sessionId}`,
+				text: `Created and selected OpenCode session “${name}”.\nID: ${createdSessionId}`,
+				dedupeId: `job:${job.id}:created`,
 			});
 			return;
 		}
 		if (job.type === 'prompt') {
-			const sessionId = typeof result.sessionId === 'string'
-				? result.sessionId
-				: typeof job.payload.sessionId === 'string'
-					? job.payload.sessionId
-					: '';
 			const user = await this.getUser(job.userId);
 			const session = sessionId ? user.sessions[sessionId] : undefined;
 			if (session && typeof result.cursor === 'string' && result.cursor) {
 				session.lastMessageCursor = result.cursor;
-				session.updatedAt = this.now();
+				session.updatedAt = now;
 				await this.saveUser(user);
 			}
 			const text = typeof result.text === 'string' && result.text.trim()
 				? result.text
 				: 'OpenCode completed the task without a text response.';
-			await this.queueOutbox({ chatId: job.chatId, text });
+			await this.queueOutbox({
+				chatId: job.chatId,
+				text,
+				dedupeId: `job:${job.id}:prompt`,
+			});
 			return;
 		}
 		if (job.type === 'permission_reply') {
 			const decision = result.decision === 'reject' ? 'rejected' : 'approved once';
-			await this.queueOutbox({ chatId: job.chatId, text: `Permission request ${decision}.` });
+			await this.queueOutbox({
+				chatId: job.chatId,
+				text: `Permission request ${decision}.`,
+				dedupeId: `job:${job.id}:permission`,
+			});
 			return;
 		}
 		if (job.type === 'cancel') {
@@ -704,6 +919,7 @@ export class AssistantDurableObject {
 				text: result.interrupted === true
 					? 'Cancellation sent to the active OpenCode task.'
 					: 'Nothing is currently running in that OpenCode session.',
+				dedupeId: `job:${job.id}:cancel`,
 			});
 		}
 	}
@@ -774,6 +990,59 @@ export class AssistantDurableObject {
 			},
 		});
 		return jsonResponse({ ok: true, permissionToken: token });
+	}
+
+	async handleReconcile(body: Record<string, unknown>): Promise<Response> {
+		const workerId = body.workerId;
+		const sessionId = body.sessionId;
+		const jobId = typeof body.jobId === 'string' ? body.jobId : '';
+		const status = body.status;
+		const detail = typeof body.detail === 'string' ? truncate(body.detail, 500) : '';
+		if (typeof workerId !== 'string' || !workerId || typeof sessionId !== 'string' || !sessionId || (status !== 'reconciled' && status !== 'uncertain')) {
+			return jsonResponse({ ok: false, error: 'workerId, sessionId and status (reconciled or uncertain) are required' }, 400);
+		}
+		await this.sweepExpiredLeases();
+		const existing = await this.getExecution(sessionId);
+		if (existing && jobId && existing.jobId !== jobId) {
+			return jsonResponse({ ok: false, error: 'Stale reconciliation for a different job', status: 'stale' }, 409);
+		}
+		if (status === 'reconciled') {
+			if (existing) await this.clearExecution(sessionId, existing);
+			return jsonResponse({ ok: true, reconciled: true });
+		}
+		const now = this.now();
+		if (existing) {
+			const execution: ExecutionBarrier = {
+				...existing,
+				jobId: jobId || existing.jobId,
+				state: 'uncertain',
+				reason: detail || existing.reason || 'Execution state could not be confirmed idle',
+				updatedAt: now,
+			};
+			await this.putExecution(execution);
+			await this.notifyExecutionUncertain(
+				execution,
+				'OpenCode execution state could not be confirmed idle. New tasks are blocked until the session is reconciled.',
+			);
+		} else if (jobId) {
+			const job = await this.getJob(jobId);
+			if (job) {
+				const execution: ExecutionBarrier = {
+					sessionId,
+					jobId,
+					state: 'uncertain',
+					reason: detail || 'Execution state could not be confirmed idle',
+					updatedAt: now,
+				};
+				await this.putExecution(execution);
+				await this.notifyExecutionUncertain(
+					execution,
+					'OpenCode execution state could not be confirmed idle. New tasks are blocked until the session is reconciled.',
+				);
+			}
+		}
+		await this.scheduleAlarm();
+		return jsonResponse({ ok: true, reconciled: false });
 	}
 
 	async handleTelegramCallback(body: Record<string, unknown>): Promise<Response> {
